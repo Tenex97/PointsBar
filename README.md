@@ -1,5 +1,7 @@
 # PointsBar
 
+[![ci](https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml/badge.svg)](https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/Tenex97/PointsBar?color=0FC29B)](https://github.com/Tenex97/PointsBar/releases/latest)
 [![platform](https://img.shields.io/badge/macOS-12%2B-1a1a1a?logo=apple&logoColor=white)](#安装)
 [![universal](https://img.shields.io/badge/binary-arm64%20%7C%20x86__64-0FC29B)](#安装)
 [![license](https://img.shields.io/badge/license-MIT-3D87ED)](LICENSE)

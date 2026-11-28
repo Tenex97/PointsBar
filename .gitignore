@@ -8,3 +8,6 @@ preview-icon.png
 dist/
 *.dmg
 SHA256SUMS.txt
+
+# 小红书等营销素材，不进仓库
+marketing/

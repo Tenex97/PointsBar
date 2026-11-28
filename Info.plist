@@ -27,6 +27,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>PolyForm Noncommercial 1.0.0, unofficial project.</string>
+	<string>MIT licensed, unofficial project.</string>
 </dict>
 </plist>

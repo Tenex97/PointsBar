@@ -1,15 +1,7 @@
 <div align="center">
-
 <img src="docs/icon.png" width="128" height="128" alt="PointsBar icon">
-
-# PointsBar
-
-<a href="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml"><img src="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
-<a href="https://github.com/Tenex97/PointsBar/releases/latest"><img src="https://img.shields.io/github/v/release/Tenex97/PointsBar?color=0FC29B" alt="release"></a>
-<img src="https://img.shields.io/badge/macOS-12%2B-1a1a1a?logo=apple&amp;logoColor=white" alt="macOS 12+">
-<img src="https://img.shields.io/badge/binary-arm64%20%7C%20x86__64-0FC29B" alt="universal">
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3D87ED" alt="MIT"></a>
-
+<h1>PointsBar</h1>
+<a href="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml"><img src="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml/badge.svg" alt="ci"></a> <a href="https://github.com/Tenex97/PointsBar/releases/latest"><img src="https://img.shields.io/github/v/release/Tenex97/PointsBar?color=0FC29B" alt="release"></a> <img src="https://img.shields.io/badge/macOS-12%2B-1a1a1a?logo=apple&amp;logoColor=white" alt="macOS 12+"> <img src="https://img.shields.io/badge/binary-arm64%20%7C%20x86__64-0FC29B" alt="universal"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3D87ED" alt="MIT"></a>
 </div>
 
 WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：余额与剩余百分比、今日消耗、每日趋势图、按会话/按请求的用量明细、到期与低余额提醒。

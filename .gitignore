@@ -1,0 +1,10 @@
+build/
+build/bin/
+Icon.iconset/
+icon-preview.png
+preview-icon.png
+*.zip
+.DS_Store
+dist/
+*.dmg
+SHA256SUMS.txt

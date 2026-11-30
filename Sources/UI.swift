@@ -45,14 +45,6 @@ enum Palette {
                                     dark: NSColor(srgbRed: 0.192, green: 0.200, blue: 0.216, alpha: 1))
     static let rowHover = dynamicColor(light: NSColor(srgbRed: 0.973, green: 0.976, blue: 0.980, alpha: 1),
                                        dark: NSColor(srgbRed: 0.192, green: 0.200, blue: 0.216, alpha: 1))
-
-    /// 静态卡片悬停：底色几乎不动，只把描边压深一点，再浮一层中性阴影
-    static let cardHover = dynamicColor(light: .white,
-                                        dark: NSColor(srgbRed: 0.176, green: 0.181, blue: 0.196, alpha: 1))
-    static let borderHover = dynamicColor(light: NSColor(srgbRed: 0.796, green: 0.824, blue: 0.851, alpha: 1),
-                                          dark: NSColor(srgbRed: 0.306, green: 0.314, blue: 0.337, alpha: 1))
-    /// 浅色下用黑阴影，深色下用白阴影，否则深色模式什么都看不见
-    static let hoverShadow = dynamicColor(light: .black, dark: .white)
 }
 
 // MARK: - 格式化
@@ -144,118 +136,16 @@ private func flexibleSpacer() -> NSView {
 class CardView: NSView {
     var cornerRadius: CGFloat = 10
 
-    /// 静态卡片也响应悬停：底色几乎不动，只加一层极淡阴影 + 描边略深，表示「这是一张卡片」，
-    /// 但不用强调色，避免被误读成可以点。
-    var tracksHover = true {
-        didSet {
-            guard tracksHover != oldValue else { return }
-            if !tracksHover { hovering = false }
-            updateTrackingAreas()
-        }
-    }
-
-    /// 内容需要裁到圆角内的卡片（带滚动列表的明细卡）打开；其余卡片要留出阴影空间
-    var clipsContent = false {
-        didSet { needsDisplay = true }
-    }
-
     override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
 
-    var hovering = false {
-        didSet { if hovering != oldValue { applyLook(animated: true) } }
-    }
-    /// 截图用：把悬停态钉住，不让指针位置把它覆盖掉
-    var pinsHoverForScreenshot = false
-    private var hoverArea: NSTrackingArea?
-
     override func updateLayer() {
         layer?.cornerRadius = cornerRadius
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = clipsContent
+        layer?.backgroundColor = Palette.card.cgColor
         layer?.borderWidth = 1
-        layer?.shadowColor = Palette.hoverShadow.cgColor
-        layer?.shadowOffset = .zero
-        layer?.shadowPath = shadowPath()
-        applyLook(animated: false)
+        layer?.borderColor = Palette.border.cgColor
+        layer?.masksToBounds = true
     }
-
-    override func layout() {
-        super.layout()
-        layer?.shadowPath = shadowPath()
-    }
-
-    private func shadowPath() -> CGPath? {
-        guard bounds.width > 0, bounds.height > 0 else { return nil }
-        return CGPath(roundedRect: bounds, cornerWidth: cornerRadius,
-                      cornerHeight: cornerRadius, transform: nil)
-    }
-
-    /// 基类的「安静」悬停：白色还是白色，只是整体抬 1.5pt、描边深一档、底下浮出一层阴影。
-    /// 可点卡片（TapCardView）会覆盖这个方法，换成强调色发光。
-    func applyLook(animated: Bool) {
-        guard let l = layer else { return }
-        let hot = tracksHover && hovering
-
-        let write = {
-            l.backgroundColor = (hot ? Palette.cardHover : Palette.card).cgColor
-            l.borderColor = (hot ? Palette.borderHover : Palette.border).cgColor
-            l.borderWidth = 1
-            l.shadowRadius = hot ? 11 : 0
-            l.shadowOpacity = hot ? 0.12 : 0
-            // 图层坐标和翻转视图同向（y 向下），负值才是往上抬
-            l.transform = CATransform3DMakeTranslation(0, hot ? -1.5 : 0, 0)
-        }
-
-        guard animated else {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            write()
-            CATransaction.commit()
-            return
-        }
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            ctx.allowsImplicitAnimation = true
-            write()
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let a = hoverArea { removeTrackingArea(a); hoverArea = nil }
-        guard tracksHover else { return }
-        let a = NSTrackingArea(rect: .zero,
-                               options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(a)
-        hoverArea = a
-        syncHoverFromMouse()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        syncHoverFromMouse()
-    }
-
-    /// 面板每次刷新都会重建视图，鼠标却没移动，不会再来一次 mouseEntered，
-    /// 所以按当前指针位置补一次悬停状态，避免刷新后悬停效果凭空消失。
-    func syncHoverFromMouse() {
-        if pinsHoverForScreenshot {
-            hovering = true
-            return
-        }
-        guard tracksHover, let win = window else {
-            if hovering { hovering = false }
-            return
-        }
-        let p = convert(win.mouseLocationOutsideOfEventStream, from: nil)
-        hovering = bounds.contains(p)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovering = true }
-    override func mouseExited(with event: NSEvent) { hovering = false }
 }
 
 /// 整块可点的卡片：悬停时描边转强调色、向外一层柔光，按下时底色染上强调色、光晕收拢，
@@ -274,7 +164,11 @@ final class TapCardView: CardView {
         }
     }
 
+    private var hovering = false {
+        didSet { if hovering != oldValue { applyLook(animated: true) } }
+    }
     private var pressed = false
+    private var hoverArea: NSTrackingArea?
     private var pressSeq = 0
 
     /// 截图用：把可点卡片钉在悬停 / 按下态，方便对比发光和按压效果
@@ -287,22 +181,32 @@ final class TapCardView: CardView {
 
     override func updateLayer() {
         super.updateLayer()
+        // 发光要画到卡片边界之外，所以不能裁切子层；卡片内容本来都在边界内
+        layer?.masksToBounds = false
+        layer?.shadowColor = Palette.accent.cgColor
+        layer?.shadowOffset = .zero
+        layer?.shadowPath = glowPath()
         applyLook(animated: false)
     }
 
-    /// 可点时：淡绿底 + 强调色描边 + 14pt 外发光（紧一点、亮一点，像灯亮起来；
-    /// 半径再大就会糊到上方标题区，看着发灰）；按下时底色加深到 18%、描边加粗到 1.6pt、
-    /// 发光收拢到 4pt（像压进面板里）。
-    /// 不可点时退回基类的灰度悬停，不发光也不变手型——不点就别暗示能点。
-    override func applyLook(animated: Bool) {
-        guard interactive else {
-            layer?.shadowColor = Palette.hoverShadow.cgColor
-            super.applyLook(animated: animated)
-            return
-        }
+    override func layout() {
+        super.layout()
+        layer?.shadowPath = glowPath()
+    }
+
+    private func glowPath() -> CGPath? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        return CGPath(roundedRect: bounds, cornerWidth: cornerRadius,
+                      cornerHeight: cornerRadius, transform: nil)
+    }
+
+    /// 悬停：淡绿底 + 强调色描边 + 14pt 外发光（紧一点、亮一点，像灯亮起来；
+    /// 半径再大就会糊到上方标题区，看着发灰）
+    /// 按下：底色加深到 18%、描边加粗到 1.6pt、发光收拢到 4pt（像压进面板里）
+    private func applyLook(animated: Bool) {
         guard let l = layer else { return }
-        let hot = hovering
-        let down = pressed
+        let hot = interactive && hovering
+        let down = interactive && pressed
 
         let bg: NSColor
         if down { bg = Palette.tint(0.18) }
@@ -315,8 +219,6 @@ final class TapCardView: CardView {
         let opacity: Float = down ? 0.62 : (hot ? 0.6 : 0)
 
         let write = {
-            l.shadowColor = Palette.accent.cgColor
-            l.transform = CATransform3DIdentity      // 可点卡片不抬，靠发光表达
             l.backgroundColor = bg.cgColor
             l.borderColor = border.cgColor
             l.borderWidth = borderWidth
@@ -339,16 +241,43 @@ final class TapCardView: CardView {
         }
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a); hoverArea = nil }
+        if interactive {
+            let a = NSTrackingArea(rect: .zero,
+                                   options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                   owner: self, userInfo: nil)
+            addTrackingArea(a)
+            hoverArea = a
+        }
+        if previewState == nil { syncHoverFromMouse() }
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        guard let preview = previewState else { return }
-        pinsHoverForScreenshot = true
-        hovering = true
-        if preview == "press" {
+        switch previewState {
+        case "hover":
+            hovering = true
+        case "press":
+            hovering = true
             pressed = true
             applyLook(animated: false)
+        default:
+            syncHoverFromMouse()
         }
     }
+
+    /// 面板每次刷新都会重建视图，鼠标却没移动，不会再来一次 mouseEntered，
+    /// 所以按当前指针位置补一次悬停状态，避免刷新后光晕凭空消失。
+    private func syncHoverFromMouse() {
+        guard interactive, let win = window else { hovering = false; return }
+        let p = convert(win.mouseLocationOutsideOfEventStream, from: nil)
+        hovering = bounds.contains(p)
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
 
     override func resetCursorRects() {
         if interactive { addCursorRect(bounds, cursor: .pointingHand) }
@@ -646,8 +575,6 @@ final class DetailCardView: CardView, NSSearchFieldDelegate {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        tracksHover = false        // 卡片内部有自己的行悬停，整块再浮起来只会互相打架
-        clipsContent = true        // 列表内容要裁在卡片圆角内
         buildBase()
     }
 

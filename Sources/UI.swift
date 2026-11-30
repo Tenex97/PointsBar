@@ -1654,6 +1654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return w.convertToScreen(b.convert(b.bounds, to: nil))
         }
         requestNotification()
+        observeSecondLaunch()
 
         // 文档截图模式：只用虚构数据渲染一张面板图，不读本机数据、不发网络请求
         if ProcessInfo.processInfo.environment["POINTSBAR_DEMO"] != nil {
@@ -1697,6 +1698,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                                name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(appResignedActive),
                                                name: NSApplication.didResignActiveNotification, object: nil)
+    }
+
+    /// 再次双击图标时，第二个进程会在 main.swift 里抢锁失败并退出，
+    /// 退出前发一条通知过来。这里把已有面板亮出来，行为上就像只开了一次。
+    private func observeSecondLaunch() {
+        DistributedNotificationCenter.default().addObserver(
+            forName: Notification.Name("cn.local.integra.bar.activate"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self, !self.panel.isShown else { return }
+            self.refresh()
+            guard let b = self.statusItem.button, let bw = b.window else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            self.panel.show(anchor: bw.convertToScreen(b.convert(b.bounds, to: nil)))
+            self.startDismissMonitor()
+        }
     }
 
     private func setupStatusItem() {

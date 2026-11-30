@@ -200,7 +200,8 @@ final class TapCardView: CardView {
                       cornerHeight: cornerRadius, transform: nil)
     }
 
-    /// 悬停：淡绿底 + 强调色描边 + 18pt 外发光
+    /// 悬停：淡绿底 + 强调色描边 + 14pt 外发光（紧一点、亮一点，像灯亮起来；
+    /// 半径再大就会糊到上方标题区，看着发灰）
     /// 按下：底色加深到 18%、描边加粗到 1.6pt、发光收拢到 4pt（像压进面板里）
     private func applyLook(animated: Bool) {
         guard let l = layer else { return }
@@ -214,8 +215,8 @@ final class TapCardView: CardView {
 
         let border = (hot || down) ? Palette.accent : Palette.border
         let borderWidth: CGFloat = down ? 1.6 : 1
-        let radius: CGFloat = down ? 4 : (hot ? 18 : 0)
-        let opacity: Float = down ? 0.62 : (hot ? 0.5 : 0)
+        let radius: CGFloat = down ? 4 : (hot ? 14 : 0)
+        let opacity: Float = down ? 0.62 : (hot ? 0.6 : 0)
 
         let write = {
             l.backgroundColor = bg.cgColor

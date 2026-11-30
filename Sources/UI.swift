@@ -14,6 +14,23 @@ enum Palette {
     static let accentSoft = NSColor(srgbRed: 0.37, green: 0.82, blue: 0.42, alpha: 1.0)  // #5FD06A
     static let gain = NSColor(srgbRed: 0.24, green: 0.53, blue: 0.93, alpha: 1.0)        // #3D87ED
 
+    /// 把强调色按 fraction 叠到卡片底色上（0 = 卡片底色，1 = 纯强调色），
+    /// 用于可点卡片的悬停/按下着色。不用 NSColor.blended(withFraction:of:)：
+    /// 那个 fraction 指的是「参数色」的比例，方向正好相反，5% 会得到 95% 的强调色。
+    static func tint(_ fraction: CGFloat) -> NSColor {
+        let f = min(max(fraction, 0), 1)
+        func mix(_ base: NSColor) -> NSColor {
+            guard let a = accent.usingColorSpace(.sRGB),
+                  let b = base.usingColorSpace(.sRGB) else { return base }
+            return NSColor(srgbRed: b.redComponent + (a.redComponent - b.redComponent) * f,
+                           green: b.greenComponent + (a.greenComponent - b.greenComponent) * f,
+                           blue: b.blueComponent + (a.blueComponent - b.blueComponent) * f,
+                           alpha: 1)
+        }
+        return dynamicColor(light: mix(.white),
+                            dark: mix(NSColor(srgbRed: 0.149, green: 0.153, blue: 0.165, alpha: 1)))
+    }
+
     static let canvas = dynamicColor(light: NSColor(srgbRed: 0.965, green: 0.969, blue: 0.976, alpha: 1),
                                      dark: NSColor(srgbRed: 0.106, green: 0.110, blue: 0.118, alpha: 1))
     static let card = dynamicColor(light: .white,
@@ -131,39 +148,131 @@ class CardView: NSView {
     }
 }
 
-/// 整块可点的卡片：悬停时描边变强调色、光标变手型。只有 `interactive` 打开时才响应，
-/// 已签到 / 未登录时仍当普通卡片用。
+/// 整块可点的卡片：悬停时描边转强调色、向外一层柔光，按下时底色染上强调色、光晕收拢，
+/// 按下 90ms 后才真正触发动作——动作一执行面板就会整体重建，不延迟的话按下的那一帧
+/// 会被新视图直接盖掉，等于没有反馈。
+/// 只有 `interactive` 打开时才响应，已签到 / 请求中 / 未登录时仍当普通卡片用。
 final class TapCardView: CardView {
     var onTap: (() -> Void)?
     var interactive = false {
         didSet {
             guard interactive != oldValue else { return }
             window?.invalidateCursorRects(for: self)
-            needsDisplay = true
+            if !interactive { pressed = false }
+            syncHoverFromMouse()
+            applyLook(animated: false)
         }
     }
 
     private var hovering = false {
-        didSet { if hovering != oldValue { needsDisplay = true } }
+        didSet { if hovering != oldValue { applyLook(animated: true) } }
     }
+    private var pressed = false
     private var hoverArea: NSTrackingArea?
+    private var pressSeq = 0
 
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let a = hoverArea { removeTrackingArea(a); hoverArea = nil }
-        guard interactive else { return }
-        let a = NSTrackingArea(rect: .zero,
-                               options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                               owner: self, userInfo: nil)
-        addTrackingArea(a)
-        hoverArea = a
+    /// 截图用：把可点卡片钉在悬停 / 按下态，方便对比发光和按压效果
+    private var previewState: String? {
+        let env = ProcessInfo.processInfo.environment
+        if env["POINTSBAR_FORCE_HOVER"] == "1" { return "hover" }
+        if env["POINTSBAR_FORCE_PRESS"] == "1" { return "press" }
+        return nil
     }
 
     override func updateLayer() {
         super.updateLayer()
-        layer?.borderColor = (interactive && hovering)
-            ? Palette.accent.cgColor
-            : Palette.border.cgColor
+        // 发光要画到卡片边界之外，所以不能裁切子层；卡片内容本来都在边界内
+        layer?.masksToBounds = false
+        layer?.shadowColor = Palette.accent.cgColor
+        layer?.shadowOffset = .zero
+        layer?.shadowPath = glowPath()
+        applyLook(animated: false)
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.shadowPath = glowPath()
+    }
+
+    private func glowPath() -> CGPath? {
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        return CGPath(roundedRect: bounds, cornerWidth: cornerRadius,
+                      cornerHeight: cornerRadius, transform: nil)
+    }
+
+    /// 悬停：淡绿底 + 强调色描边 + 18pt 外发光
+    /// 按下：底色加深到 18%、描边加粗到 1.6pt、发光收拢到 4pt（像压进面板里）
+    private func applyLook(animated: Bool) {
+        guard let l = layer else { return }
+        let hot = interactive && hovering
+        let down = interactive && pressed
+
+        let bg: NSColor
+        if down { bg = Palette.tint(0.18) }
+        else if hot { bg = Palette.tint(0.07) }
+        else { bg = Palette.card }
+
+        let border = (hot || down) ? Palette.accent : Palette.border
+        let borderWidth: CGFloat = down ? 1.6 : 1
+        let radius: CGFloat = down ? 4 : (hot ? 18 : 0)
+        let opacity: Float = down ? 0.62 : (hot ? 0.5 : 0)
+
+        let write = {
+            l.backgroundColor = bg.cgColor
+            l.borderColor = border.cgColor
+            l.borderWidth = borderWidth
+            l.shadowRadius = radius
+            l.shadowOpacity = opacity
+        }
+
+        guard animated else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            write()
+            CATransaction.commit()
+            return
+        }
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = down ? 0.09 : 0.18
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            ctx.allowsImplicitAnimation = true
+            write()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a); hoverArea = nil }
+        if interactive {
+            let a = NSTrackingArea(rect: .zero,
+                                   options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                   owner: self, userInfo: nil)
+            addTrackingArea(a)
+            hoverArea = a
+        }
+        if previewState == nil { syncHoverFromMouse() }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        switch previewState {
+        case "hover":
+            hovering = true
+        case "press":
+            hovering = true
+            pressed = true
+            applyLook(animated: false)
+        default:
+            syncHoverFromMouse()
+        }
+    }
+
+    /// 面板每次刷新都会重建视图，鼠标却没移动，不会再来一次 mouseEntered，
+    /// 所以按当前指针位置补一次悬停状态，避免刷新后光晕凭空消失。
+    private func syncHoverFromMouse() {
+        guard interactive, let win = window else { hovering = false; return }
+        let p = convert(win.mouseLocationOutsideOfEventStream, from: nil)
+        hovering = bounds.contains(p)
     }
 
     override func mouseEntered(with event: NSEvent) { hovering = true }
@@ -175,7 +284,20 @@ final class TapCardView: CardView {
 
     override func mouseDown(with event: NSEvent) {
         guard interactive else { return super.mouseDown(with: event) }
-        onTap?()
+        guard !pressed else { return }
+        pressed = true
+        applyLook(animated: true)
+
+        pressSeq += 1
+        let seq = pressSeq
+        let action = onTap          // 卡片可能在这 90ms 内被重建掉，先把动作取出来
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.09) { [weak self] in
+            if let self = self, self.pressSeq == seq {
+                self.pressed = false
+                self.applyLook(animated: true)
+            }
+            action?()
+        }
     }
 }
 

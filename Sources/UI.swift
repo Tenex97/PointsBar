@@ -131,6 +131,54 @@ class CardView: NSView {
     }
 }
 
+/// 整块可点的卡片：悬停时描边变强调色、光标变手型。只有 `interactive` 打开时才响应，
+/// 已签到 / 未登录时仍当普通卡片用。
+final class TapCardView: CardView {
+    var onTap: (() -> Void)?
+    var interactive = false {
+        didSet {
+            guard interactive != oldValue else { return }
+            window?.invalidateCursorRects(for: self)
+            needsDisplay = true
+        }
+    }
+
+    private var hovering = false {
+        didSet { if hovering != oldValue { needsDisplay = true } }
+    }
+    private var hoverArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let a = hoverArea { removeTrackingArea(a); hoverArea = nil }
+        guard interactive else { return }
+        let a = NSTrackingArea(rect: .zero,
+                               options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(a)
+        hoverArea = a
+    }
+
+    override func updateLayer() {
+        super.updateLayer()
+        layer?.borderColor = (interactive && hovering)
+            ? Palette.accent.cgColor
+            : Palette.border.cgColor
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+
+    override func resetCursorRects() {
+        if interactive { addCursorRect(bounds, cursor: .pointingHand) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard interactive else { return super.mouseDown(with: event) }
+        onTap?()
+    }
+}
+
 // MARK: - 分段控件
 
 // MARK: - 可点击控件：悬停/按下反馈
@@ -783,6 +831,8 @@ final class PopoverViewController: NSViewController {
     var onCalibrate: (() -> Void)?
     var onLogin: (() -> Void)?
     var onAutoRefreshChange: ((Bool) -> Void)?
+    /// 点签到卡片时触发，由 AppDelegate 去调签到接口
+    var onCheckin: (() -> Void)?
 
     private let W: CGFloat = 500
     private let P: CGFloat = 20
@@ -792,6 +842,10 @@ final class PopoverViewController: NSViewController {
     private var detailMode = 0
     private var detailSort = 0
     private var detailQuery = ""
+    /// 签到请求在飞：卡片显示「签到中」并暂时不可再点
+    private var checkinInFlight = false
+    /// 刚签到成功拿到的积分，在卡片上停留几秒再消失
+    private var claimedCredits: Int?
 
     override func loadView() {
         self.view = FlippedView(frame: NSRect(x: 0, y: 0, width: W, height: 660))
@@ -996,13 +1050,16 @@ final class PopoverViewController: NSViewController {
         let ckHeaderY = y
         sectionHeader("每日签到")
 
-        let checkinCard = CardView(frame: NSRect(x: P, y: y, width: cw, height: 88))
+        let checkinCard = TapCardView(frame: NSRect(x: P, y: y, width: cw, height: 88))
+        checkinCard.interactive = (s.checkin?.todayCheckedIn == false) && !checkinInFlight
+        checkinCard.onTap = { [weak self] in self?.onCheckin?() }
         root.addSubview(checkinCard)
 
         let colW = (cw - 30) / 4
 
         func statCell(x: CGFloat, value: String, unit: String, label: String,
-                      color: NSColor, size: CGFloat) {
+                      color: NSColor, size: CGFloat,
+                      labelColor: NSColor = .secondaryLabelColor) {
             let vl = makeLabel(value, size: size, weight: .semibold, color: color)
             vl.font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
             let vw = measureText(value, size: size, weight: .semibold, mono: true)
@@ -1019,7 +1076,7 @@ final class PopoverViewController: NSViewController {
                 checkinCard.addSubview(ul)
             }
 
-            let ll = makeLabel(label, size: 10, color: .secondaryLabelColor)
+            let ll = makeLabel(label, size: 10, color: labelColor)
             ll.frame = NSRect(x: x, y: 43, width: colW - 10, height: 14)
             checkinCard.addSubview(ll)
         }
@@ -1038,17 +1095,41 @@ final class PopoverViewController: NSViewController {
             root.addSubview(rl)
 
             let leftDays = ck.daysLeft.map { max(0, $0) }
+
+            // 第一列兼作签到入口：未签到时整张卡可点
+            let firstValue: String
+            let firstLabel: String
+            let firstColor: NSColor
+            let firstLabelColor: NSColor
+            if checkinInFlight {
+                firstValue = "签到中"
+                firstLabel = "正在提交"
+                firstColor = .secondaryLabelColor
+                firstLabelColor = .tertiaryLabelColor
+            } else if ck.todayCheckedIn {
+                firstValue = "已签到"
+                firstLabel = claimedCredits.map { "今日 +\($0) 积分" } ?? "今日签到"
+                firstColor = Palette.accent
+                firstLabelColor = claimedCredits == nil ? .secondaryLabelColor : Palette.accent
+            } else {
+                firstValue = "未签到"
+                firstLabel = "点此签到"
+                firstColor = .systemOrange
+                firstLabelColor = Palette.accent
+            }
+
             // 中文字形占满 em 框，同样的字号看起来比数字重，所以单独降到 19
-            let cells: [(String, String, String, NSColor, CGFloat)] = [
-                (ck.todayCheckedIn ? "已签到" : "未签到", "", "今日签到",
-                 ck.todayCheckedIn ? Palette.accent : .systemOrange, 19),
-                (leftDays.map { "\($0)" } ?? "--", "天", "活动剩余", .labelColor, 21),
-                ("\(ck.totalDays)", "天", "累计签到", .labelColor, 21),
-                (fmtNum(Double(ck.totalCredits), decimals: 0), "积分", "累计获得", Palette.gain, 21),
+            let cells: [(String, String, String, NSColor, CGFloat, NSColor)] = [
+                (firstValue, "", firstLabel, firstColor, 19, firstLabelColor),
+                (leftDays.map { "\($0)" } ?? "--", "天", "活动剩余", .labelColor, 21, .secondaryLabelColor),
+                ("\(ck.totalDays)", "天", "累计签到", .labelColor, 21, .secondaryLabelColor),
+                (fmtNum(Double(ck.totalCredits), decimals: 0), "积分", "累计获得",
+                 Palette.gain, 21, .secondaryLabelColor),
             ]
             for (i, c) in cells.enumerated() {
                 let x = 15 + colW * CGFloat(i)
-                statCell(x: x, value: c.0, unit: c.1, label: c.2, color: c.3, size: c.4)
+                statCell(x: x, value: c.0, unit: c.1, label: c.2, color: c.3, size: c.4,
+                         labelColor: c.5)
                 if i > 0 {
                     let sep = NSView(frame: NSRect(x: x - 11, y: 14, width: 1, height: 42))
                     sep.wantsLayer = true
@@ -1200,6 +1281,23 @@ final class PopoverViewController: NSViewController {
         let h = ceil(y)
         root.frame = NSRect(x: 0, y: 0, width: W, height: h)
         preferredContentSize = NSSize(width: W, height: h)
+    }
+
+    func setCheckingIn(_ v: Bool) {
+        guard checkinInFlight != v else { return }
+        checkinInFlight = v
+        if let s = AppDelegate.currentSnapshot { render(s) }
+    }
+
+    /// 签到成功后在卡片上停 4 秒，让人看见这次拿到了多少积分
+    func showClaimed(credits: Int) {
+        claimedCredits = credits
+        if let s = AppDelegate.currentSnapshot { render(s) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self = self, self.claimedCredits != nil else { return }
+            self.claimedCredits = nil
+            if let s = AppDelegate.currentSnapshot { self.render(s) }
+        }
     }
 
     @objc private func doRefresh() { onRefresh?() }
@@ -1445,6 +1543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popVC.onSettings = { [weak self] in self?.openSettings() }
         popVC.onCalibrate = { [weak self] in self?.calibrate() }
         popVC.onLogin = { [weak self] in self?.openLogin() }
+        popVC.onCheckin = { [weak self] in self?.claimCheckin() }
         popVC.onAutoRefreshChange = { [weak self] on in
             self?.startTimer()
             if on { self?.refresh() }
@@ -1788,6 +1887,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let v = Double(field.stringValue.trimmingCharacters(in: .whitespaces)), v >= 0 {
             Prefs.shared.addCalibration(balance: v)
             refresh()
+        }
+    }
+
+    /// 点签到卡：直接调签到接口（body 就是 `{}`，和客户端里 claimDailyCheckin 一致）。
+    /// 比跳网页少一步，也不用担心跳过去登录态丢了。失败了把服务端原话弹出来。
+    private func claimCheckin() {
+        guard lastSnapshot?.checkin?.todayCheckedIn == false else { return }
+        popVC.setCheckingIn(true)
+        CheckinClient.shared.claim { [weak self] claim, err in
+            guard let self = self else { return }
+            self.popVC.setCheckingIn(false)
+            if let c = claim {
+                self.popVC.showClaimed(credits: c.credit)
+                self.refresh()
+            } else {
+                NSApp.activate(ignoringOtherApps: true)
+                let alert = NSAlert()
+                alert.messageText = "签到没成功"
+                alert.informativeText = err ?? "未知错误"
+                alert.addButton(withTitle: "好")
+                alert.runModal()
+            }
         }
     }
 

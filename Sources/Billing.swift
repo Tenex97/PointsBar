@@ -211,6 +211,13 @@ struct CheckinSnapshot {
 final class CheckinClient {
     static let shared = CheckinClient()
     static let endpoint = URL(string: "https://www.workbuddy.cn/billing/meter/checkin-activity-status")!
+    static let claimEndpoint = URL(string: "https://www.workbuddy.cn/billing/meter/daily-checkin")!
+
+    /// 签到成功后的回执
+    struct CheckinClaim {
+        var credit: Int
+        var streakDays: Int
+    }
 
     private let session: URLSession
     private(set) var lastError: String?
@@ -229,6 +236,19 @@ final class CheckinClient {
         case failure(String)
     }
 
+    private func request(_ url: URL, cookie: String) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://www.workbuddy.cn/", forHTTPHeaderField: "Referer")
+        req.setValue("https://www.workbuddy.cn", forHTTPHeaderField: "Origin")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        req.httpBody = "{}".data(using: .utf8)
+        return req
+    }
+
     func fetch(_ completion: @escaping (CheckinSnapshot?) -> Void) {
         BillingClient.cookieHeader { [weak self] header in
             guard let self = self else { return }
@@ -238,15 +258,7 @@ final class CheckinClient {
                 return
             }
 
-            var req = URLRequest(url: CheckinClient.endpoint)
-            req.httpMethod = "POST"
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.setValue("https://www.workbuddy.cn/", forHTTPHeaderField: "Referer")
-            req.setValue("https://www.workbuddy.cn", forHTTPHeaderField: "Origin")
-            req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
-                         forHTTPHeaderField: "User-Agent")
-            req.setValue(header, forHTTPHeaderField: "Cookie")
-            req.httpBody = "{}".data(using: .utf8)
+            let req = self.request(CheckinClient.endpoint, cookie: header)
 
             self.session.dataTask(with: req) { data, resp, err in
                 switch CheckinClient.parse(data: data, response: resp, error: err) {
@@ -259,6 +271,48 @@ final class CheckinClient {
                 }
             }.resume()
         }
+    }
+
+    /// 签到。成功返回本次拿到多少分；失败直接把服务端的 msg 交给调用方展示，
+    /// 例如今天已签到就是 code=10001「今天已签到，请明天再来」。
+    /// 用 (结果, 错误文案) 两个参数而不是 Result，是因为错误本身就是给人看的字符串，
+    /// 没必要为了满足 `Result` 的 `Failure: Error` 再包一层。
+    func claim(_ completion: @escaping (CheckinClaim?, String?) -> Void) {
+        BillingClient.cookieHeader { [weak self] header in
+            guard let self = self else { return }
+            guard let header = header else {
+                self.lastError = "未登录"
+                DispatchQueue.main.async { completion(nil, "未登录，先在面板里登录一次") }
+                return
+            }
+            let req = self.request(CheckinClient.claimEndpoint, cookie: header)
+            self.session.dataTask(with: req) { data, resp, err in
+                let r = CheckinClient.parseClaim(data: data, response: resp, error: err)
+                DispatchQueue.main.async { completion(r.0, r.1) }
+            }.resume()
+        }
+    }
+
+    static func parseClaim(data: Data?, response: URLResponse?, error: Error?) -> (CheckinClaim?, String?) {
+        if let error = error { return (nil, error.localizedDescription) }
+        guard let http = response as? HTTPURLResponse else { return (nil, "无响应") }
+        guard let data = data, !data.isEmpty else {
+            return (nil, http.statusCode == 401 ? "登录态已失效" : "空响应(\(http.statusCode))")
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return (nil, "响应解析失败(\(http.statusCode))")
+        }
+        let serverMsg = obj["msg"] as? String
+        // 先看业务码：重复签到返回的是 HTTP 400 + code 10001，此时 msg 才是有用的那句
+        if let code = obj["code"] as? Int, code != 0 {
+            return (nil, serverMsg ?? "签到失败(code=\(code))")
+        }
+        if http.statusCode != 200 {
+            return (nil, serverMsg ?? "HTTP \(http.statusCode)")
+        }
+        let d = obj["data"] as? [String: Any]
+        return (CheckinClaim(credit: Int(numAny(d?["credit"])),
+                             streakDays: Int(numAny(d?["streak_days"]))), nil)
     }
 
     /// 和余额接口同样的严格校验：HTTP 200 + 无 error + code == 0 才算有效

@@ -147,6 +147,8 @@ struct Snapshot {
     var recent: [UsageRecord] = []
     var sessions: [SessionStat] = []
     var sessionCountToday: Int = 0
+    /// 签到板块数据；未登录或接口失败时为 nil
+    var checkin: CheckinSnapshot? = nil
     var updatedAt: Date = Date()
 }
 

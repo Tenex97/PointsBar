@@ -74,6 +74,18 @@ enum DemoData {
         snap.totalQuota = 3000
         snap.isPaidUser = true
         snap.sessionCountToday = 3
+        // 签到卡也用编造值：连续 12 天、累计 18 天、共 1800 积分
+        snap.checkin = CheckinSnapshot(
+            active: true,
+            todayCheckedIn: true,
+            streakDays: 12,
+            dailyCredit: 100,
+            totalCredits: 1800,
+            startTime: cal.date(byAdding: .day, value: -60, to: today),
+            endTime: cal.date(byAdding: .day, value: 28, to: today),
+            themeName: "Buddy加油站",
+            activityName: "Buddy应用",
+            at: today)
         // 固定成「今天 09:41」，不让截图带上生成时刻
         snap.updatedAt = today.addingTimeInterval(9 * 3600 + 41 * 60)
         return snap

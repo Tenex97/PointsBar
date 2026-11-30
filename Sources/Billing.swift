@@ -53,7 +53,7 @@ final class BillingClient {
         d.contains("workbuddy.cn") || d.contains("codebuddy.cn")
     }
 
-    private static func cookieHeader(_ completion: @escaping (String?) -> Void) {
+    fileprivate static func cookieHeader(_ completion: @escaping (String?) -> Void) {
         WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
             let list = cookies.filter { isOurDomain($0.domain) && !$0.value.isEmpty }
             let hasSession = list.contains { sessionCookieNames.contains($0.name) && $0.value.count > 8 }
@@ -173,19 +173,142 @@ final class BillingClient {
     }
 }
 
+// MARK: - 签到接口
+
+/// `/billing/meter/checkin-activity-status` 的返回。
+/// 同目录下还有个 `/billing/meter/checkin-status`，那是另一套旧接口，字段常年全是
+/// false/0，只有这条 activity 接口带真实的连续天数与累计积分。
+struct CheckinSnapshot {
+    var active: Bool
+    var todayCheckedIn: Bool
+    var streakDays: Int
+    var dailyCredit: Int
+    var totalCredits: Int
+    var startTime: Date?
+    var endTime: Date?
+    var themeName: String
+    var activityName: String
+    var at: Date
+
+    /// 活动剩余天数，按自然日算，不含今天；已结束返回负数
+    var daysLeft: Int? {
+        guard let end = endTime else { return nil }
+        let cal = Calendar.current
+        return cal.dateComponents([.day],
+                                  from: cal.startOfDay(for: Date()),
+                                  to: cal.startOfDay(for: end)).day
+    }
+
+    /// 累计签到天数：接口只给连续天数，累计用「累计积分 ÷ 每日积分」反推。
+    /// 断过签时连续天数会小于真实累计，所以取较大值。发连续奖励时会偏大，
+    /// 但当前接口的 streak_bonus_credit 恒为 0，估算与实际一致。
+    var totalDays: Int {
+        guard dailyCredit > 0 else { return streakDays }
+        return max(streakDays, Int((Double(totalCredits) / Double(dailyCredit)).rounded()))
+    }
+}
+
+final class CheckinClient {
+    static let shared = CheckinClient()
+    static let endpoint = URL(string: "https://www.workbuddy.cn/billing/meter/checkin-activity-status")!
+
+    private let session: URLSession
+    private(set) var lastError: String?
+
+    private init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 12
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: cfg)
+    }
+
+    enum ParseResult {
+        case success(CheckinSnapshot)
+        case failure(String)
+    }
+
+    func fetch(_ completion: @escaping (CheckinSnapshot?) -> Void) {
+        BillingClient.cookieHeader { [weak self] header in
+            guard let self = self else { return }
+            guard let header = header else {
+                self.lastError = "未登录"
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+
+            var req = URLRequest(url: CheckinClient.endpoint)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("https://www.workbuddy.cn/", forHTTPHeaderField: "Referer")
+            req.setValue("https://www.workbuddy.cn", forHTTPHeaderField: "Origin")
+            req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                         forHTTPHeaderField: "User-Agent")
+            req.setValue(header, forHTTPHeaderField: "Cookie")
+            req.httpBody = "{}".data(using: .utf8)
+
+            self.session.dataTask(with: req) { data, resp, err in
+                switch CheckinClient.parse(data: data, response: resp, error: err) {
+                case .success(let s):
+                    self.lastError = nil
+                    DispatchQueue.main.async { completion(s) }
+                case .failure(let m):
+                    self.lastError = m
+                    DispatchQueue.main.async { completion(nil) }
+                }
+            }.resume()
+        }
+    }
+
+    /// 和余额接口同样的严格校验：HTTP 200 + 无 error + code == 0 才算有效
+    static func parse(data: Data?, response: URLResponse?, error: Error?) -> ParseResult {
+        if let error = error { return .failure(error.localizedDescription) }
+        guard let http = response as? HTTPURLResponse else { return .failure("无响应") }
+        guard let data = data, !data.isEmpty else {
+            return .failure(http.statusCode == 401 ? "登录态已失效" : "空响应(\(http.statusCode))")
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return .failure("响应解析失败(\(http.statusCode))")
+        }
+        let serverMsg = (obj["msg"] as? String) ?? (obj["error_description"] as? String)
+        if let e = obj["error"] as? String, !e.isEmpty { return .failure(serverMsg ?? e) }
+        if let code = obj["code"] as? Int, code != 0 { return .failure(serverMsg ?? "code=\(code)") }
+        if http.statusCode != 200 { return .failure(serverMsg ?? "HTTP \(http.statusCode)") }
+        guard let d = obj["data"] as? [String: Any] else {
+            return .failure(serverMsg ?? "响应缺少 data")
+        }
+
+        return .success(CheckinSnapshot(
+            active: (d["active"] as? Bool) ?? false,
+            todayCheckedIn: (d["today_checked_in"] as? Bool) ?? false,
+            streakDays: Int(numAny(d["streak_days"])),
+            dailyCredit: Int(numAny(d["daily_credit"])),
+            totalCredits: Int(numAny(d["total_credits"])),
+            startTime: timeAny(d["start_time"]),
+            endTime: timeAny(d["end_time"]),
+            themeName: (d["theme_name"] as? String) ?? "",
+            activityName: (d["activity_name"] as? String) ?? "",
+            at: Date()))
+    }
+}
+
 func timeAny(_ v: Any?) -> Date? {
-    let n = numAny(v)
-    guard n > 0 else { return nil }
-    // 毫秒 / 秒 / 字符串日期
-    if n > 1_000_000_000_000 { return Date(timeIntervalSince1970: n / 1000) }
-    if n > 1_000_000_000 { return Date(timeIntervalSince1970: n) }
-    if let s = v as? String {
+    // 字符串日期必须放在数字判断之前：numAny("2026-12-31 23:59:59") 会得到 0，
+    // 旧写法先 `guard n > 0` 就返回 nil 了，签到接口的 end_time 永远解析不出来
+    if let s = v as? String, !s.isEmpty {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "yyyy-MM-dd HH:mm:ss"
         if let d = df.date(from: s) { return d }
         df.dateFormat = "yyyy-MM-dd"
         if let d = df.date(from: s) { return d }
     }
+    let n = numAny(v)
+    guard n > 0 else { return nil }
+    // 毫秒 / 秒
+    if n > 1_000_000_000_000 { return Date(timeIntervalSince1970: n / 1000) }
+    if n > 1_000_000_000 { return Date(timeIntervalSince1970: n) }
     return nil
 }
 

@@ -992,6 +992,98 @@ final class PopoverViewController: NSViewController {
         y += cardH
         y += 16
 
+        // MARK: 每日签到
+        let ckHeaderY = y
+        sectionHeader("每日签到")
+
+        let checkinCard = CardView(frame: NSRect(x: P, y: y, width: cw, height: 88))
+        root.addSubview(checkinCard)
+
+        let colW = (cw - 30) / 4
+
+        func statCell(x: CGFloat, value: String, unit: String, label: String,
+                      color: NSColor, size: CGFloat) {
+            let vl = makeLabel(value, size: size, weight: .semibold, color: color)
+            vl.font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+            let vw = measureText(value, size: size, weight: .semibold, mono: true)
+            vl.lineBreakMode = .byClipping
+            vl.cell?.truncatesLastVisibleLine = false
+            let vh = size + 6
+            vl.frame = NSRect(x: x, y: 13, width: min(vw + 10, colW - 22), height: vh)
+            checkinCard.addSubview(vl)
+
+            if !unit.isEmpty {
+                // 小字贴数字的视觉底部，放 y=13 的中线会被看成上标
+                let ul = makeLabel(unit, size: 10, color: .tertiaryLabelColor)
+                ul.frame = NSRect(x: x + vw + 2, y: 13 + vh - 15, width: 26, height: 13)
+                checkinCard.addSubview(ul)
+            }
+
+            let ll = makeLabel(label, size: 10, color: .secondaryLabelColor)
+            ll.frame = NSRect(x: x, y: 43, width: colW - 10, height: 14)
+            checkinCard.addSubview(ll)
+        }
+
+        if let ck = s.checkin {
+            // 右上角：活动剩余天数（跟随 section 标题行，不占卡片空间）
+            let rightText: String
+            if let dl = ck.daysLeft {
+                rightText = dl > 0 ? "活动剩 \(dl) 天" : "活动已结束"
+            } else {
+                rightText = ck.active ? "进行中" : "已结束"
+            }
+            let rl = makeLabel(rightText, size: 10, color: .tertiaryLabelColor)
+            rl.alignment = .right
+            rl.frame = NSRect(x: W - P - 140, y: ckHeaderY + 3, width: 140, height: 14)
+            root.addSubview(rl)
+
+            let leftDays = ck.daysLeft.map { max(0, $0) }
+            // 中文字形占满 em 框，同样的字号看起来比数字重，所以单独降到 19
+            let cells: [(String, String, String, NSColor, CGFloat)] = [
+                (ck.todayCheckedIn ? "已签到" : "未签到", "", "今日签到",
+                 ck.todayCheckedIn ? Palette.accent : .systemOrange, 19),
+                (leftDays.map { "\($0)" } ?? "--", "天", "活动剩余", .labelColor, 21),
+                ("\(ck.totalDays)", "天", "累计签到", .labelColor, 21),
+                (fmtNum(Double(ck.totalCredits), decimals: 0), "积分", "累计获得", Palette.gain, 21),
+            ]
+            for (i, c) in cells.enumerated() {
+                let x = 15 + colW * CGFloat(i)
+                statCell(x: x, value: c.0, unit: c.1, label: c.2, color: c.3, size: c.4)
+                if i > 0 {
+                    let sep = NSView(frame: NSRect(x: x - 11, y: 14, width: 1, height: 42))
+                    sep.wantsLayer = true
+                    sep.layer?.backgroundColor = Palette.border.cgColor
+                    checkinCard.addSubview(sep)
+                }
+            }
+
+            // 底部备注：连续天数 + 每日奖励 + 活动名
+            var notes: [String] = []
+            if ck.streakDays > 0 { notes.append("连续 \(ck.streakDays) 天") }
+            if ck.dailyCredit > 0 { notes.append("每日 \(ck.dailyCredit) 积分") }
+            if !ck.themeName.isEmpty { notes.append(ck.themeName) }
+            if !notes.isEmpty {
+                let nl = makeLabel(notes.joined(separator: " · "), size: 9.5, color: .tertiaryLabelColor)
+                nl.frame = NSRect(x: 15, y: 64, width: cw - 30, height: 13)
+                checkinCard.addSubview(nl)
+            }
+        } else {
+            let msg: String
+            if s.remoteError == "未登录" {
+                msg = "登录后显示签到数据"
+            } else if let e = CheckinClient.shared.lastError, e != "未登录" {
+                msg = "签到数据读取失败：\(e)"
+            } else {
+                msg = "签到数据暂不可用"
+            }
+            let l = makeLabel(msg, size: 11, color: .tertiaryLabelColor)
+            l.frame = NSRect(x: 15, y: 36, width: cw - 30, height: 16)
+            checkinCard.addSubview(l)
+        }
+
+        y += 88
+        y += 16
+
         // MARK: 每日消耗
         sectionHeader("每日消耗", segItems: ["7 天", "30 天", "全部"], segWidth: 44,
                       segIndex: chartRange, segAction: #selector(chartRangeChanged(_:)))
@@ -1615,7 +1707,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let base = DataStore.shared.load()
             DispatchQueue.main.async {
                 guard let self = self else { return }
-                BillingClient.shared.fetch { remote in
+                // 余额和签到并行发，两个都 200~400ms，串行会让面板晚半秒才填满
+                var remote: BillingSnapshot?
+                var checkin: CheckinSnapshot?
+                let group = DispatchGroup()
+                group.enter()
+                BillingClient.shared.fetch { r in remote = r; group.leave() }
+                group.enter()
+                CheckinClient.shared.fetch { c in checkin = c; group.leave() }
+                group.notify(queue: .main) {
                     var snap = base
                     if let r = remote {
                         snap.balance = r.remain
@@ -1629,6 +1729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         snap.balanceIsLive = false
                         snap.remoteError = BillingClient.shared.lastError
                     }
+                    snap.checkin = checkin
                     self.lastSnapshot = snap
                     AppDelegate.currentSnapshot = snap
                     self.applyTitle(snap)

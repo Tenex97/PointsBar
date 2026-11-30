@@ -4,7 +4,7 @@
 <a href="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml"><img src="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml/badge.svg" alt="ci"></a> <a href="https://github.com/Tenex97/PointsBar/releases/latest"><img src="https://img.shields.io/github/v/release/Tenex97/PointsBar?color=0FC29B" alt="release"></a> <img src="https://img.shields.io/badge/macOS-12%2B-1a1a1a?logo=apple&amp;logoColor=white" alt="macOS 12+"> <img src="https://img.shields.io/badge/binary-arm64%20%7C%20x86__64-0FC29B" alt="universal"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3D87ED" alt="MIT"></a>
 </div>
 
-WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：余额与剩余百分比、今日消耗、每日趋势图、按会话/按请求的用量明细、到期与低余额提醒。
+WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：余额与剩余百分比、今日消耗、每日签到（今日状态 / 活动剩余天数 / 累计天数 / 累计积分）、每日趋势图、按会话/按请求的用量明细、到期与低余额提醒。
 
 ![panel](docs/panel.png)
 
@@ -20,12 +20,13 @@ WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：
 | 显示内容 | 来源 | 前提 |
 |---|---|---|
 | 余额 / 额度总量 / 剩余百分比 / 到期天数 | `POST https://www.workbuddy.cn/billing/meter/get-user-resource-summary`（带你的登录态） | 在面板里登录一次 |
+| 签到（今日是否签到 / 活动剩余 / 累计天数 / 累计积分） | `POST https://www.workbuddy.cn/billing/meter/checkin-activity-status` | 同上 |
 | 每日消耗 / 区间合计 / 日均 / 趋势图 | 本机 `~/.workbuddy/workbuddy.db` 表 `session_usage.credit_json` | **必须在本机装过 WorkBuddy 并使用过** |
 | 用量明细（会话 / 单次请求） | 本机 `~/.workbuddy/audit-log/*.jsonl` | 同上 |
 
 结论：
 
-- **只登录、不装 WorkBuddy** → 只有「积分余额」卡片有数字，趋势图和明细是空的。
+- **只登录、不装 WorkBuddy** → 余额卡和签到卡有数字，趋势图和明细是空的。
 - 明细只来自本机日志，**多台电脑之间不汇总**；换台机器看到的消耗记录是那台机器自己的。
 - 未登录时按本地消耗 + 手动校准推算余额，数字会偏，仅供参考。
 
@@ -114,7 +115,7 @@ git tag v1.1.0 && git push origin v1.1.0
 
 ```
 Sources/Core.swift     数据层：sqlite 查询、审计日志索引、日聚合、会话聚合、余额推算
-Sources/Billing.swift  计费接口客户端、网页登录窗口、凭证存储
+Sources/Billing.swift  计费与签到接口客户端、网页登录窗口、凭证存储
 Sources/UI.swift       菜单栏、面板、图表、明细表、设置窗口、通知
 Sources/main.swift     入口
 Sources/Demo.swift     文档截图用的虚构数据（仅 POINTSBAR_DEMO 下生效）
@@ -129,6 +130,7 @@ install.sh             安装与开机自启
 ## 已知限制
 
 - 依赖未公开接口，官方改动即失效，不做可用性承诺。
+- 签到接口只返回**连续**签到天数和累计积分，「累计签到天数」是按 `累计积分 ÷ 每日积分` 反推的。目前每日固定 100 分、无连续奖励，算出来与实际情况一致；将来若加连续签到奖励，这个数字会偏大。
 - 消耗日期以审计日志为准，日粒度；首次启动要扫历史日志（十几 MB），约 1–2 秒，之后增量更新。
 - 明细是单次请求粒度，只有积分、时间与所属会话；接口不返回 token 输入/输出拆分。
 - 登录窗是内嵌 WKWebView，微信扫码在 iframe 里加载，首次出码可能要 1–2 秒。

@@ -149,6 +149,12 @@ struct Snapshot {
     var sessionCountToday: Int = 0
     /// 签到板块数据；未登录或接口失败时为 nil
     var checkin: CheckinSnapshot? = nil
+    /// 最早到期的那笔积分：数量、到期时间、来源（如「Buddy 加油站签到」）
+    var expiringCredits: Double? = nil
+    var expiringDate: Date? = nil
+    var expiringReason: String = ""
+    /// 还有剩余的积分批次数，用于交叉校验余额
+    var liveBatches: Int = 0
     var updatedAt: Date = Date()
 }
 

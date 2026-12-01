@@ -86,6 +86,12 @@ enum DemoData {
             themeName: "Buddy加油站",
             activityName: "Buddy应用",
             at: today)
+        // 最近一笔过期：9 天后到期、剩 86.5 分（比整笔 100 少一点，像用掉了零头）
+        snap.expiringCredits = 86.5
+        snap.expiringDate = cal.date(byAdding: .day, value: 9, to: today)?
+            .addingTimeInterval(10 * 3600 + 12 * 60)
+        snap.expiringReason = "Buddy 加油站签到"
+        snap.liveBatches = 11
         // 固定成「今天 09:41」，不让截图带上生成时刻
         snap.updatedAt = today.addingTimeInterval(9 * 3600 + 41 * 60)
         return snap

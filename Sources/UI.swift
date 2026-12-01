@@ -1139,14 +1139,8 @@ final class PopoverViewController: NSViewController {
         } else {
             balLeft = s.remoteError == "未登录" ? "未登录" : "未校准"
         }
-        let balRight: String
-        if let dl = s.daysLeft {
-            balRight = "剩 \(dl) 天"
-        } else if s.balanceIsLive {
-            balRight = "实时"
-        } else {
-            balRight = "估算"
-        }
+        // 到期天数已由卡片下方那行「最近到期」说明，这里只标数据是实时还是估算，避免两处重复
+        let balRight = s.balanceIsLive ? "实时" : (s.balance != nil ? "估算" : "--")
         quotaCard(x: P, icon: "creditcard", name: "积分余额",
                   value: balValue, caption: balCaption,
                   gauge: pct.map { CGFloat($0) },
@@ -1167,7 +1161,38 @@ final class PopoverViewController: NSViewController {
                   valueColor: Palette.accent)
 
         y += cardH
-        y += 16
+        y += 12
+
+        // 最近到期的那笔积分。必须按批次算：签到给的 100 分各自成批、30 天有效，
+        // 所以「总余额的到期日」和「下一笔过期的是哪天、多少分」不是同一个概念。
+        if let expAt = s.expiringDate, let expCredit = s.expiringCredits {
+            let ic = symbolView("hourglass", size: 9)
+            ic.frame = NSRect(x: P, y: y + 1, width: 10, height: 10)
+            root.addSubview(ic)
+
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "zh_CN")
+            df.dateFormat = "M月d日 HH:mm"
+
+            let days = Calendar.current.dateComponents(
+                [.day], from: startOfDay(Date()), to: startOfDay(expAt)).day ?? 0
+            let text = "最近到期 \(fmtNum(expCredit, decimals: 1)) 积分 · \(df.string(from: expAt))"
+            let tl = makeLabel(text, size: 9.5, color: .secondaryLabelColor)
+            tl.frame = NSRect(x: P + 15, y: y, width: W - P - 15 - 86, height: 13)
+            root.addSubview(tl)
+
+            let bl = makeLabel(days <= 0 ? "今天到期" : "\(days) 天后",
+                               size: 9.5, weight: .medium,
+                               color: days <= 7 ? .systemOrange : Palette.gain)
+            bl.alignment = .right
+            bl.frame = NSRect(x: W - P - 84, y: y, width: 84, height: 13)
+            root.addSubview(bl)
+
+            y += 18
+            y += 10
+        } else {
+            y += 4
+        }
 
         // MARK: 每日签到
         let ckHeaderY = y
@@ -1950,9 +1975,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // 余额和签到并行发，两个都 200~400ms，串行会让面板晚半秒才填满
                 var remote: BillingSnapshot?
                 var checkin: CheckinSnapshot?
+                var expiry: ExpiryInfo?
                 let group = DispatchGroup()
                 group.enter()
-                BillingClient.shared.fetch { r in remote = r; group.leave() }
+                BillingClient.shared.fetch { r in
+                    remote = r
+                    // 到期明细依赖上一步返回的 PackageCodes，只能接在后面，
+                    // 但这条链和签到那条是并行的，总耗时仍是两跳
+                    guard let codes = r?.packageCodes, !codes.isEmpty else {
+                        group.leave()
+                        return
+                    }
+                    group.enter()
+                    ExpiryClient.shared.fetch(codes: codes) { e in
+                        expiry = e
+                        group.leave()
+                    }
+                    group.leave()
+                }
                 group.enter()
                 CheckinClient.shared.fetch { c in checkin = c; group.leave() }
                 group.notify(queue: .main) {
@@ -1968,6 +2008,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     } else {
                         snap.balanceIsLive = false
                         snap.remoteError = BillingClient.shared.lastError
+                    }
+                    if let e = expiry {
+                        snap.expiringCredits = e.nextCredits
+                        snap.expiringDate = e.nextDate
+                        snap.expiringReason = e.nextReason
+                        snap.liveBatches = e.liveBatches
+                        // 批次里的最早到期日就是这个账号真实的到期日，
+                        // 覆盖设置里手填的值（手动填写是接口没有这数据时的退路）
+                        snap.expireDate = e.nextDate
                     }
                     snap.checkin = checkin
                     self.lastSnapshot = snap

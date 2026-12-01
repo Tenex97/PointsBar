@@ -4,7 +4,7 @@
 <a href="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml"><img src="https://github.com/Tenex97/PointsBar/actions/workflows/ci.yml/badge.svg" alt="ci"></a> <a href="https://github.com/Tenex97/PointsBar/releases/latest"><img src="https://img.shields.io/github/v/release/Tenex97/PointsBar?color=0FC29B" alt="release"></a> <img src="https://img.shields.io/badge/macOS-12%2B-1a1a1a?logo=apple&amp;logoColor=white" alt="macOS 12+"> <img src="https://img.shields.io/badge/binary-arm64%20%7C%20x86__64-0FC29B" alt="universal"> <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3D87ED" alt="MIT"></a>
 </div>
 
-WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：余额与剩余百分比、今日消耗、每日签到（今日状态 / 活动剩余天数 / 累计天数 / 累计积分，未签到时点一下卡片就直接签到，悬停会亮起一层绿色微光）、每日趋势图、按会话/按请求的用量明细、到期与低余额提醒。
+WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：余额与剩余百分比、最近到期的一笔积分（数量 / 时间 / 剩余天数）、今日消耗、每日签到（今日状态 / 活动剩余天数 / 累计天数 / 累计积分，未签到时点一下卡片就直接签到，悬停会亮起一层绿色微光）、每日趋势图、按会话/按请求的用量明细、到期与低余额提醒。
 
 ![panel](docs/panel.png)
 
@@ -19,10 +19,20 @@ WorkBuddy 积分的 macOS 菜单栏小工具。点菜单栏图标展开面板：
 
 | 显示内容 | 来源 | 前提 |
 |---|---|---|
-| 余额 / 额度总量 / 剩余百分比 / 到期天数 | `POST https://www.workbuddy.cn/billing/meter/get-user-resource-summary`（带你的登录态） | 在面板里登录一次 |
+| 余额 / 额度总量 / 剩余百分比 | `POST https://www.workbuddy.cn/billing/meter/get-user-resource-summary`（带你的登录态） | 在面板里登录一次 |
+| 最近到期（数量 / 时间 / 剩余天数） | `POST .../get-user-resource-free-packages` 与 `.../paid-packages`，入参见下 | 同上 |
 | 签到（今日是否签到 / 活动剩余 / 累计天数 / 累计积分） | `POST https://www.workbuddy.cn/billing/meter/checkin-activity-status` | 同上 |
 | 每日消耗 / 区间合计 / 日均 / 趋势图 | 本机 `~/.workbuddy/workbuddy.db` 表 `session_usage.credit_json` | **必须在本机装过 WorkBuddy 并使用过** |
 | 用量明细（会话 / 单次请求） | 本机 `~/.workbuddy/audit-log/*.jsonl` | 同上 |
+
+「最近到期」为什么要单独拉一次：积分是分批发放的，签到每天给的 100 分各自成为一批、各自 30 天后过期，所以整个账号并没有一个统一的到期日。先把 summary 里的 `Packages[].PackageCode` 取出来，再调批次接口：
+
+```
+POST /billing/meter/get-user-resource-free-packages
+{"PackageCodes": ["..."], "pageNumber": 1, "pageSize": 100}
+```
+
+缺 `pageNumber` / `pageSize` 会直接报 `invalid pagination`。返回的每个 `Account` 是一笔发放记录，面板取「剩余量 > 0 且 `CycleEndTime` 最早」的那笔。注意别用 `ExpiredTime`：它只在批次用完之后才填值，恰好是最没用的时机。
 
 结论：
 
@@ -131,6 +141,7 @@ install.sh             安装与开机自启
 
 - 依赖未公开接口，官方改动即失效，不做可用性承诺。
 - 签到接口只返回**连续**签到天数和累计积分，「累计签到天数」是按 `累计积分 ÷ 每日积分` 反推的。目前每日固定 100 分、无连续奖励，算出来与实际情况一致；将来若加连续签到奖励，这个数字会偏大。
+- 「最近到期」按批次的 `CycleEndTime` 计算，取剩余量大于 0 的批次里最早到期的那笔。签到积分是每天一批、30 天有效，所以这个日期通常远早于「套餐总量到期」。同一账号下可能同时存在十几笔有效批次，面板只展示最早的一笔，不做逐笔列表。
 - 消耗日期以审计日志为准，日粒度；首次启动要扫历史日志（十几 MB），约 1–2 秒，之后增量更新。
 - 明细是单次请求粒度，只有积分、时间与所属会话；接口不返回 token 输入/输出拆分。
 - 登录窗是内嵌 WKWebView，微信扫码在 iframe 里加载，首次出码可能要 1–2 秒。

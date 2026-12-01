@@ -9,8 +9,10 @@ struct BillingSnapshot {
     var remain: Double
     var isPaid: Bool
     var at: Date
-    /// 接口给的到期时间（若返回）
+    /// 接口给的到期时间（若返回）。summary 目前不带这个字段，恒为 nil
     var endDate: Date?
+    /// 该账号下的资源包编号，用于反查每笔积分的过期明细
+    var packageCodes: [String]
 }
 
 // MARK: - 计费接口客户端
@@ -162,14 +164,156 @@ final class BillingClient {
         var total = 0.0
         var remain = 0.0
         var end: Date?
+        var codes: [String] = []
         for p in packages {
             total += numAny(p["CycleTotalCapacity"])
             remain += numAny(p["CycleRemainCapacity"])
             if end == nil, let t = timeAny(p["PackageEndTime"]) { end = t }
+            if let c = p["PackageCode"] as? String, !c.isEmpty, !codes.contains(c) {
+                codes.append(c)
+            }
         }
         return .success(BillingSnapshot(total: total, remain: remain,
                                         isPaid: (d["IsPaidUser"] as? Bool) ?? false,
-                                        at: Date(), endDate: end))
+                                        at: Date(), endDate: end,
+                                        packageCodes: codes))
+    }
+}
+
+// MARK: - 积分批次（过期明细）
+
+/// 一笔积分的发放记录。签到给的 100 分按天各自成批，每批从发放起 30 天有效，
+/// 所以「积分什么时候过期」必须按批次算，不能用某个统一到期日。
+struct CreditBatch {
+    var remain: Double
+    var size: Double
+    var endDate: Date
+    var reason: String
+}
+
+struct ExpiryInfo {
+    /// 剩余量不为 0 的批次里最早到期的那笔
+    var nextCredits: Double
+    var nextDate: Date
+    var nextReason: String
+    /// 还有剩余的批次数与合计，可用来和余额接口交叉校验
+    var liveBatches: Int
+    var totalRemaining: Double
+}
+
+/// `/billing/meter/get-user-resource-{free,paid}-packages` 的客户端。
+/// 两个接口入参都是 `{PackageCodes, pageNumber, pageSize}`，返回同样的 Accounts 结构；
+/// 免费用户 paid 那边恒为空，但仍要请求 —— 一旦买了加量包，积分就在 paid 里。
+final class ExpiryClient {
+    static let shared = ExpiryClient()
+    static let freeEndpoint = URL(string: "https://www.workbuddy.cn/billing/meter/get-user-resource-free-packages")!
+    static let paidEndpoint = URL(string: "https://www.workbuddy.cn/billing/meter/get-user-resource-paid-packages")!
+
+    private let session: URLSession
+
+    private init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 12
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieStorage = nil
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        session = URLSession(configuration: cfg)
+    }
+
+    func fetch(codes: [String], completion: @escaping (ExpiryInfo?) -> Void) {
+        guard !codes.isEmpty else {
+            DispatchQueue.main.async { completion(nil) }
+            return
+        }
+        BillingClient.cookieHeader { [weak self] header in
+            guard let self = self, let header = header else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            var merged: [[String: Any]] = []
+            let lock = NSLock()
+            let group = DispatchGroup()
+            for url in [ExpiryClient.freeEndpoint, ExpiryClient.paidEndpoint] {
+                group.enter()
+                self.session.dataTask(with: self.request(url, cookie: header, codes: codes)) { data, _, _ in
+                    let accounts = ExpiryClient.accounts(from: data)
+                    lock.lock(); merged.append(contentsOf: accounts); lock.unlock()
+                    group.leave()
+                }.resume()
+            }
+            group.notify(queue: .main) {
+                completion(ExpiryClient.summarize(merged))
+            }
+        }
+    }
+
+    private func request(_ url: URL, cookie: String, codes: [String]) -> URLRequest {
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("https://www.workbuddy.cn/", forHTTPHeaderField: "Referer")
+        req.setValue("https://www.workbuddy.cn", forHTTPHeaderField: "Origin")
+        req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        // 分页参数不能省：缺了会直接报 invalid pagination
+        let body: [String: Any] = ["PackageCodes": codes, "pageNumber": 1, "pageSize": 100]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        return req
+    }
+
+    static func accounts(from data: Data?) -> [[String: Any]] {
+        guard let data = data,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let d = obj["data"] as? [String: Any] else { return [] }
+        return d["Accounts"] as? [[String: Any]] ?? []
+    }
+
+    /// 从批次的 `CycleEndTime`（"2026-12-17 10:12:21"，本地时区）取到期时间。
+    /// 没用 `ExpiredTime`：那个字段只在批次用完（Status 3）后才填，恰好是最没用的时机。
+    private static let endFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        return f
+    }()
+
+    static func summarize(_ accounts: [[String: Any]], now: Date = Date()) -> ExpiryInfo? {
+        var best: CreditBatch?
+        var live = 0
+        var totalRemain = 0.0
+
+        for a in accounts {
+            // 精确值优先，没有就退回整数版
+            var remain = numAny(a["CycleCapacityRemainPrecise"])
+            if remain == 0 { remain = numAny(a["CycleCapacityRemain"]) }
+            guard remain > 0.0001 else { continue }
+            guard let endText = a["CycleEndTime"] as? String,
+                  let end = endFormatter.date(from: endText),
+                  end > now else { continue }
+
+            var reason = ""
+            for kv in (a["AccountAttributes"] as? [[String: Any]] ?? []) {
+                if (kv["Key"] as? String) == "grantReason" {
+                    reason = (kv["Value"] as? String) ?? ""
+                }
+            }
+            let batch = CreditBatch(remain: remain,
+                                    size: numAny(a["CycleCapacitySize"]),
+                                    endDate: end,
+                                    reason: reason)
+            live += 1
+            totalRemain += remain
+            if best == nil || end < best!.endDate { best = batch }
+        }
+
+        guard let b = best else { return nil }
+        return ExpiryInfo(nextCredits: b.remain,
+                          nextDate: b.endDate,
+                          nextReason: b.reason,
+                          liveBatches: live,
+                          totalRemaining: totalRemain)
     }
 }
 
